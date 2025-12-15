@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:camera/camera.dart';
 import 'package:video_player/video_player.dart';
+import '../services/fer_service.dart'; // Import service
 
 class GamePage extends StatefulWidget {
   final int level;
@@ -14,11 +16,19 @@ class GamePage extends StatefulWidget {
 class _GamePageState extends State<GamePage> {
   VideoPlayerController? _videoController;
   CameraController? _cameraController;
-  Future<void>? _initializeVideoFuture;
-  Future<void>? _initializeCameraFuture;
+  
+  // Service & Logic
+  final FerService _ferService = FerService();
+  StreamSubscription? _ferSubscription;
+  Timer? _frameTimer;
+  bool _isProcessing = false;
+  
   int failCounter = 0;
-  Timer? _timer;
+  Timer? _gameTimer;
   int _timeLeft = 15;
+  
+  // Face detection data
+  List<Map<String, dynamic>> _faces = [];
 
   final Map<int, String> levelVideos = {
     1: 'assets/videos/level1.mp4',
@@ -32,13 +42,29 @@ class _GamePageState extends State<GamePage> {
     super.initState();
     _initializeVideo();
     _initializeCamera();
+    
+    // 1. Ensure Service is Connected
+    _ferService.connect();
+
+    // 2. Listen for Emotions
+    _ferSubscription = _ferService.emotionStream.listen((data) {
+      _isProcessing = false; // Response received, ready for next frame
+      
+      // Always update face data for real-time display
+      _updateFaceData(data);
+      
+      // ONLY check game rules if video is actually playing
+      if (_videoController != null && _videoController!.value.isPlaying) {
+        _checkGameRules(data);
+      }
+    });
   }
 
   Future<void> _initializeVideo() async {
     final videoPath = levelVideos[widget.level];
     if (videoPath != null) {
       _videoController = VideoPlayerController.asset(videoPath);
-      _initializeVideoFuture = _videoController!.initialize();
+      await _videoController!.initialize();
       setState(() {});
     }
   }
@@ -47,15 +73,100 @@ class _GamePageState extends State<GamePage> {
     final cameras = await availableCameras();
     if (cameras.isNotEmpty) {
       _cameraController = CameraController(cameras.first, ResolutionPreset.medium);
-      _initializeCameraFuture = _cameraController!.initialize();
+      await _cameraController!.initialize();
+      
+      // Start sending frames once camera is ready
+      _startFrameCapture();
       setState(() {});
     }
   }
 
+  void _startFrameCapture() {
+    // Send frames every 200ms (5 FPS) to avoid overloading
+    _frameTimer = Timer.periodic(const Duration(milliseconds: 200), (timer) async {
+      if (_cameraController != null && 
+          _cameraController!.value.isInitialized && 
+          !_isProcessing) {
+        _captureAndSendFrame();
+      }
+    });
+  }
+
+  Future<void> _captureAndSendFrame() async {
+    try {
+      _isProcessing = true;
+      final image = await _cameraController!.takePicture();
+      final bytes = await image.readAsBytes();
+      final base64Frame = base64Encode(bytes);
+      _ferService.sendFrame(base64Frame);
+    } catch (e) {
+      _isProcessing = false;
+    }
+  }
+
+  // Update face data for real-time display
+  void _updateFaceData(dynamic data) {
+    // Debug
+    if (data['type'] == 'result' || data['type'] == 'processed_frame') {
+      if (data['faces'] != null) {
+        setState(() {
+          _faces = List<Map<String, dynamic>>.from(data['faces']);
+        });
+      }
+    }
+  }
+
+  // --- CORE GAME LOGIC ---
+  void _checkGameRules(dynamic data) {
+    if (data['type'] == 'result' || data['type'] == 'processed_frame') {
+      String? detectedEmotion;
+      
+      // Handle Python backend variations
+      if (data['faces'] != null && (data['faces'] as List).isNotEmpty) {
+        detectedEmotion = data['faces'][0]['emotion'];
+      } else if (data['emotion'] != null) {
+        detectedEmotion = data['emotion'];
+      }
+
+      if (detectedEmotion != null && detectedEmotion != 'None') {
+        if (detectedEmotion != 'Neutral') {
+          _handleLoss(detectedEmotion);
+        }
+      }
+    }
+  }
+
+  void _handleLoss(String emotion) {
+    // 1. Pause everything
+    _videoController?.pause();
+    _gameTimer?.cancel();
+    
+    // 2. Update State
+    setState(() {
+      failCounter++;
+    });
+
+    // 3. Show Dialog
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        title: const Text("Caught!"),
+        content: Text("You showed emotion: $emotion\nYou must keep a Poker Face (Neutral)!\n\nPress Start to continue."),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text("Continue"),
+          )
+        ],
+      ),
+    );
+  }
+
   void _startTimer() {
-    _timer?.cancel();
+    _gameTimer?.cancel();
     setState(() => _timeLeft = 15);
-    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+    _gameTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (_timeLeft > 0) {
         setState(() => _timeLeft--);
       } else {
@@ -68,7 +179,9 @@ class _GamePageState extends State<GamePage> {
 
   @override
   void dispose() {
-    _timer?.cancel();
+    _gameTimer?.cancel();
+    _frameTimer?.cancel();
+    _ferSubscription?.cancel(); // Important: Stop listening to service
     _videoController?.dispose();
     _cameraController?.dispose();
     super.dispose();
@@ -83,187 +196,173 @@ class _GamePageState extends State<GamePage> {
     return Scaffold(
       backgroundColor: Colors.lightGreen[100],
       appBar: AppBar(
-        toolbarHeight: 80,
-        title: Text(
-          'PokerPlays - Level ${widget.level}',
-          style: TextStyle(
-            fontSize: screenWidth * 0.035,
-            fontWeight: FontWeight.bold,
-            fontStyle: FontStyle.italic,
-            color: Colors.green[800],
-            letterSpacing: 2,
-          ),
-        ),
+        title: Text('PokerPlays - Level ${widget.level}'),
         backgroundColor: Colors.lightGreen[300],
-        centerTitle: true,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          onPressed: () => Navigator.pop(context),
-        ),
       ),
       body: Column(
         mainAxisAlignment: MainAxisAlignment.spaceEvenly,
         children: [
+          // Scoreboard
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              SizedBox(
-                width: videoWidth,
-                child: Center(
-                  child: Container(
-                    padding: EdgeInsets.all(screenWidth * 0.02),
-                    decoration: BoxDecoration(
-                      color: Colors.green[50],
-                      borderRadius: BorderRadius.circular(15),
-                      border: Border.all(color: Colors.green[300]!, width: 2),
-                    ),
-                    child: Text(
-                      'Fail Counter: $failCounter',
-                      style: TextStyle(
-                        fontSize: screenWidth * 0.025,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.green[800],
-                      ),
-                    ),
+              _buildScoreCard('Fail Counter: $failCounter', Colors.green, screenWidth),
+              SizedBox(width: screenWidth * 0.05),
+              _buildScoreCard('Timer: $_timeLeft s', Colors.orange, screenWidth),
+            ],
+          ),
+          // Video & Camera Row
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              // Video Player
+              Column(
+                children: [
+                  const Text('Tutorial Video'),
+                  Container(
+                    width: videoWidth,
+                    height: videoHeight,
+                    decoration: BoxDecoration(border: Border.all(color: Colors.green[800]!, width: 5)),
+                    child: _videoController != null && _videoController!.value.isInitialized
+                        ? AspectRatio(
+                            aspectRatio: _videoController!.value.aspectRatio,
+                            child: VideoPlayer(_videoController!),
+                          )
+                        : const Center(child: CircularProgressIndicator()),
                   ),
-                ),
+                ],
               ),
               SizedBox(width: screenWidth * 0.05),
-              SizedBox(
-                width: videoWidth,
-                child: Center(
-                  child: Container(
-                    padding: EdgeInsets.all(screenWidth * 0.02),
-                    decoration: BoxDecoration(
-                      color: Colors.orange[50],
-                      borderRadius: BorderRadius.circular(15),
-                      border: Border.all(color: Colors.orange[300]!, width: 2),
-                    ),
-                    child: Text(
-                      'Timer: $_timeLeft s',
-                      style: TextStyle(
-                        fontSize: screenWidth * 0.025,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.orange[800],
-                      ),
-                    ),
+              // Live Camera Feedback
+              Column(
+                children: [
+                  const Text('Live Emotion Check'),
+                  Container(
+                    width: videoWidth,
+                    height: videoHeight,
+                    decoration: BoxDecoration(border: Border.all(color: Colors.green[800]!, width: 5)),
+                    child: _cameraController != null && _cameraController!.value.isInitialized
+                        ? Stack(
+                            children: [
+                              CameraPreview(_cameraController!),
+                              Positioned.fill(
+                                child: CustomPaint(
+                                  painter: FacePainter(
+                                    faces: _faces,
+                                    isMirrored: true
+                                    ),
+                                ),
+                              ),
+                            ],
+                          )
+                        : const Center(child: Icon(Icons.camera_alt)),
                   ),
-                ),
+                ],
               ),
             ],
           ),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Column(
-                  children: [
-                    Text(
-                      'Tutorial Video',
-                      style: TextStyle(fontSize: screenWidth * 0.015),
-                    ),
-                    Container(
-                      width: videoWidth,
-                      height: videoHeight,
-                      decoration: BoxDecoration(
-                        border: Border.all(color: Colors.green[800]!, width: 5),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: _videoController != null
-                          ? FutureBuilder<void>(
-                              future: _initializeVideoFuture,
-                              builder: (context, snapshot) {
-                                if (snapshot.connectionState == ConnectionState.done) {
-                                  return ClipRRect(
-                                    borderRadius: BorderRadius.circular(9),
-                                    child: VideoPlayer(_videoController!),
-                                  );
-                                } else {
-                                  return const Center(child: CircularProgressIndicator());
-                                }
-                              },
-                            )
-                          : Container(
-                              color: Colors.black,
-                              child: Center(
-                                child: Icon(Icons.play_circle, color: Colors.white, size: screenWidth * 0.04),
-                              ),
-                            ),
-                    ),
-                  ],
-                ),
-                SizedBox(width: screenWidth * 0.05),
-                Column(
-                  children: [
-                    Text(
-                      'Your Camera',
-                      style: TextStyle(fontSize: screenWidth * 0.015),
-                    ),
-                    Container(
-                      width: videoWidth,
-                      height: videoHeight,
-                      decoration: BoxDecoration(
-                        border: Border.all(color: Colors.green[800]!, width: 5),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: _cameraController != null
-                          ? FutureBuilder<void>(
-                              future: _initializeCameraFuture,
-                              builder: (context, snapshot) {
-                                if (snapshot.connectionState == ConnectionState.done) {
-                                  return ClipRRect(
-                                    borderRadius: BorderRadius.circular(9),
-                                    child: Transform.scale(
-                                      scaleX: -1,
-                                      child: CameraPreview(_cameraController!),
-                                    ),
-                                  );
-                                } else {
-                                  return const Center(child: CircularProgressIndicator());
-                                }
-                              },
-                            )
-                          : Container(
-                              color: Colors.black,
-                              child: Center(
-                                child: Icon(Icons.camera_alt, color: Colors.white, size: screenWidth * 0.04),
-                              ),
-                            ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
+          // Control Button
           FilledButton(
             onPressed: () {
               if (_videoController?.value.isPlaying == true) {
                 _videoController?.pause();
-                _timer?.cancel();
+                _gameTimer?.cancel();
               } else {
+                _videoController?.seekTo(Duration.zero);
                 _videoController?.play();
                 _startTimer();
               }
+              setState(() {});
             },
-            style: FilledButton.styleFrom(
-              backgroundColor: Colors.green[800],
-              padding: EdgeInsets.symmetric(
-                horizontal: screenWidth * 0.06,
-                vertical: screenWidth * 0.02,
-              ),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(25),
-              ),
-            ),
-            child: Text(
-              _timer?.isActive == true ? 'Video is Playing' : 'Start Video',
-              style: TextStyle(
-                fontSize: screenWidth * 0.025,
-                fontWeight: FontWeight.bold,
-                color: Colors.white,
-              ),
-            ),
+            child: Text(_videoController?.value.isPlaying == true ? 'Pause' : 'Start'),
           ),
         ],
       ),
     );
   }
+
+  Widget _buildScoreCard(String text, MaterialColor color, double screenWidth) {
+    return Container(
+      padding: EdgeInsets.all(screenWidth * 0.02),
+      decoration: BoxDecoration(
+        color: color[50],
+        borderRadius: BorderRadius.circular(15),
+        border: Border.all(color: color[300]!, width: 2),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: screenWidth * 0.025,
+          fontWeight: FontWeight.bold,
+          color: color[800],
+        ),
+      ),
+    );
+  }
+}
+
+class FacePainter extends CustomPainter {
+  final List<dynamic> faces;
+  final bool isMirrored;
+  FacePainter({required this.faces, this.isMirrored = true});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (faces.isEmpty) return;
+
+    final paint = Paint()
+      ..strokeWidth = 3.0
+      ..style = PaintingStyle.stroke;
+
+    for (var face in faces) {
+      final emotion = face['emotion'];
+      
+      // Handle different possible bbox formats
+      List<double>? bbox;
+      if (face['bbox'] != null) {
+        bbox = List<double>.from(face['bbox']);
+      } else if (face['box'] != null) {
+        bbox = List<double>.from(face['box']);
+      }
+      
+      if (bbox != null && bbox.length >= 4) {
+        // Choose color based on emotion
+        paint.color = emotion == 'Neutral' ? Colors.green : Colors.red;
+        
+        double x = bbox[0] * size.width;
+        double y = bbox[1] * size.height;
+        double w = bbox[2] * size.width;
+        double h = bbox[3] * size.height;
+
+        if (isMirrored) x = size.width - x - w;
+        
+        final rect = Rect.fromLTWH(x,y,w,h);
+        canvas.drawRect(rect, paint);
+        
+        // Draw emotion label
+        if (emotion != null) {
+          final textSpan = TextSpan(
+            text: emotion,
+            style: TextStyle(
+              color: paint.color,
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+              backgroundColor: Colors.black45,
+            ),
+          );
+          final textPainter = TextPainter(
+            text: textSpan,
+            textDirection: TextDirection.ltr,
+          );
+          textPainter.layout();
+          textPainter.paint(canvas, Offset(rect.left, rect.top - 20));
+        }
+      } else {
+        print("No valid bbox found for face"); // Debug
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => true;
 }

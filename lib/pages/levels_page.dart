@@ -30,40 +30,42 @@ class LevelsPage extends StatelessWidget {
           onPressed: () => Navigator.pop(context),
         ),
       ),
-      body: Padding(
-        padding: EdgeInsets.symmetric(
-          horizontal: screenWidth * 0.02,
-          vertical: screenWidth * 0.01,
-        ),
-        child: Column(
-          children: [
-            SizedBox(height: screenHeight * 0.02),
-            Text(
-              'Choose Your Challenge',
-              style: TextStyle(
-                fontSize: screenWidth * 0.035,
-                fontWeight: FontWeight.bold,
-                color: Colors.green[800],
+      body: SingleChildScrollView(
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: screenWidth * 0.02,
+            vertical: screenWidth * 0.01,
+          ),
+          child: Column(
+            children: [
+              SizedBox(height: screenHeight * 0.015),
+              Text(
+                'Choose Your Challenge',
+                style: TextStyle(
+                  fontSize: screenWidth * 0.035,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.green[800],
+                ),
+                textAlign: TextAlign.center,
               ),
-              textAlign: TextAlign.center,
-            ),
-            SizedBox(height: screenHeight * 0.02),
-            Text(
-              'Keep a straight face while watching the videos. The JOKER is watching!',
-              style: TextStyle(
-                fontSize: screenWidth * 0.018,
-                color: Colors.green[600],
-                fontWeight: FontWeight.w500,
+              SizedBox(height: screenHeight * 0.015),
+              Text(
+                'Keep a straight face while watching the videos. The JOKER is watching!',
+                style: TextStyle(
+                  fontSize: screenWidth * 0.018,
+                  color: Colors.green[600],
+                  fontWeight: FontWeight.w500,
+                ),
+                textAlign: TextAlign.center,
               ),
-              textAlign: TextAlign.center,
-            ),
-            SizedBox(height: screenHeight * 0.02),
-            GridView.count(
-              shrinkWrap: true,
-              crossAxisCount: 2,
-              crossAxisSpacing: screenWidth * 0.02,
-              mainAxisSpacing: screenHeight * 0.01,
-              childAspectRatio: 3.0,
+              SizedBox(height: screenHeight * 0.015),
+              GridView.count(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                crossAxisCount: 2,
+                crossAxisSpacing: screenWidth * 0.02,
+                mainAxisSpacing: screenHeight * 0.008,
+                childAspectRatio: 3.0,
                 children: [
                   for (int i = 1; i <= 4; i++)
                     LayoutBuilder(
@@ -110,7 +112,8 @@ class LevelsPage extends StatelessWidget {
                     ),
                 ],
               ),
-          ],
+            ],
+          ),
         ),
       ),
     );
