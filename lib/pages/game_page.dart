@@ -218,7 +218,7 @@ class _GamePageState extends State<GamePage> {
               // Video Player
               Column(
                 children: [
-                  const Text('Tutorial Video'),
+                  const Text('Challenge Video'),
                   Container(
                     width: videoWidth,
                     height: videoHeight,
